@@ -750,6 +750,16 @@ pub struct DefMember {
     /// unannotated def to `UntypedFunction` and drops the names). `None`
     /// for every other method.
     pub initialize_params: Option<InitializeParamShape>,
+    /// crema extension, not part of the rbs `DefMember` contract: the def
+    /// takes exactly `(...)` and its body passes `...` on to a
+    /// receiverless `new(...)` — the `def self.call(...) = new(...).call`
+    /// service-object idiom, often written once in a `ClassMethods`
+    /// module. Such a method accepts whatever the receiver's `new`
+    /// accepts, which RBS cannot spell, so a call to it is checked
+    /// against the receiver's `new` instead of its own (untyped)
+    /// signature.
+    #[serde(default)]
+    pub forwards_to_new: bool,
     /// crema extension, not part of the rbs `DefMember` contract (rbs
     /// `docs/inline.md` lists method visibility as unsupported). Same
     /// shape as `RBS::AST::Members::MethodDefinition#visibility` so a

@@ -1587,6 +1587,7 @@ impl<'pr, 'a> Visit<'pr> for InlineCollector<'a> {
             source_file: self.file_name(),
             ivar_param_pairs,
             initialize_params,
+            forwards_to_new: !top_level && def_forwards_to_new(node),
         });
         if top_level {
             self.object_members.push(member);
@@ -2693,6 +2694,7 @@ fn generated_def(
         visibility: None,
         ivar_param_pairs: Vec::new(),
         initialize_params: None,
+        forwards_to_new: false,
         name: name.to_string(),
         kind,
         location,
@@ -2846,6 +2848,58 @@ impl<'a> InlineCollector<'a> {
 /// local-variable indirection, rest/block/post params) is skipped —
 /// not inferring is always the safe direction. The first eligible
 /// assignment per ivar wins; later ones are left to the write check.
+/// Whether `node` is `def m(...)` whose body passes `...` straight to a
+/// receiverless `new(...)` — `new(...).call`, `new(...)`, or any call
+/// chain rooted at it (see [`DefMember::forwards_to_new`]). Only the
+/// single-statement body is read: anything else may reshape the
+/// arguments before they reach `new`.
+pub(crate) fn def_forwards_to_new(node: &DefNode<'_>) -> bool {
+    let Some(params) = node.parameters() else {
+        return false;
+    };
+    let only_forwarding = params.requireds().iter().next().is_none()
+        && params.optionals().iter().next().is_none()
+        && params.rest().is_none()
+        && params.posts().iter().next().is_none()
+        && params.keywords().iter().next().is_none()
+        && params.block().is_none()
+        && params
+            .keyword_rest()
+            .is_some_and(|rest| rest.as_forwarding_parameter_node().is_some());
+    if !only_forwarding {
+        return false;
+    }
+    let Some(body) = node.body() else {
+        return false;
+    };
+    let statement = match body.as_statements_node() {
+        Some(statements) => {
+            let mut iter = statements.body().iter();
+            match (iter.next(), iter.next()) {
+                (Some(only), None) => only,
+                _ => return false,
+            }
+        }
+        None => body,
+    };
+    // Walk the receiver chain down to its root call.
+    let mut current = statement.as_call_node();
+    while let Some(call) = current {
+        if call.receiver().is_none() {
+            return call.name().as_slice() == b"new"
+                && call.arguments().is_some_and(|args| {
+                    let mut iter = args.arguments().iter();
+                    matches!(
+                        (iter.next(), iter.next()),
+                        (Some(only), None) if only.as_forwarding_arguments_node().is_some()
+                    )
+                });
+        }
+        current = call.receiver().and_then(|receiver| receiver.as_call_node());
+    }
+    false
+}
+
 fn collect_initialize_param_shape(node: &DefNode<'_>) -> InitializeParamShape {
     let Some(params) = node.parameters() else {
         return InitializeParamShape::default();

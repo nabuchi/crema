@@ -2187,6 +2187,30 @@ impl<'env> TypeChecker<'env> {
             return;
         }
 
+        // `def self.call(...) = new(...).call` (see
+        // `DefMember::forwards_to_new`): the method takes whatever the
+        // receiver's `new` takes, so check the arguments against that
+        // `new`. Diagnostics still name the called method.
+        if forwards_to_new(&method_def)
+            && let Some(CallTarget::Method {
+                method_def: new_def,
+                bindings: new_bindings,
+                ..
+            }) = self.resolve_call_target_at(receiver_type, "new", DispatchSite::Probe)
+        {
+            let arguments = self.collect_call_arguments_hinted(CallSite::Call(node), None);
+            self.check_against_method_def(
+                loc_span,
+                Some(CallSite::Call(node)),
+                target.method_name(),
+                &new_def,
+                &arguments,
+                &new_bindings,
+                receiver_type,
+            );
+            return;
+        }
+
         // ADR-0012 hint propagation. `pick_hint_overload` falls back to
         // `None` for multi-overload calls with no Record-shape match,
         // preserving `UnresolvedOverloading` from `narrow_overloads`.
@@ -6866,4 +6890,12 @@ pub(super) fn symbol_to_proc_one_arg_param(expected_block: &Block) -> Option<Ty>
         }
         _ => None,
     }
+}
+
+/// Whether `method_def` comes from a Ruby `def m(...)` that forwards its
+/// arguments straight to `new` (`DefMember::forwards_to_new`).
+fn forwards_to_new(method_def: &crate::definition::Method) -> bool {
+    method_def.defs.iter().any(|def| {
+        matches!(&def.member, crate::definition::MemberRef::RubyDef(member) if member.forwards_to_new)
+    })
 }
